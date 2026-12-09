@@ -11,8 +11,8 @@ on AWS (Lambda Function URL → Lambda → DynamoDB), deployed with CloudFormati
 > **All traffic data is simulated.** No real traffic controllers, city systems or live
 > traffic feeds are connected. Phase times, congestion and coordinates are approximate.
 
-**Live app:** https://rely-five.vercel.app (shows demo data when the AWS backend is not
-running) · **Course:** Cloud Computing, individual project · **Track:** C — Serverless
+**Live app:** https://rely-five.vercel.app (shows demo data when no API URL is configured;
+the AWS backend runs only during lab sessions) · **Course:** Cloud Computing, individual project · **Track:** C — Serverless
 
 ---
 
@@ -167,7 +167,7 @@ Then confirm in the console:
 - [ ] S3: no `rely-artifacts-…` bucket
 - [ ] CloudWatch → Log groups: no `/aws/lambda/ReLy-SignalHandler` (delete it by hand if
       Lambda recreated it after the stack was removed)
-- [ ] Stop the simulator, remove the API URL from Vercel if it is no longer valid, and
+- [ ] Stop the simulator, remove `VITE_API_BASE_URL` from Vercel and redeploy (the app then shows demo data), and
       **End Lab** in Learner Lab.
 
 The table uses `DeletionPolicy: Delete`, so its data is removed with the stack. That is a

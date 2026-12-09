@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Delete every ReLy resource created by deploy.sh. Run in AWS CloudShell:
 #     bash infrastructure/destroy.sh
-# (The AWS Academy sandbox also wipes resources when the session ends.)
+# Also empties and deletes the private artifact bucket. End the Learner Lab session afterwards.
 set -euo pipefail
 
 REGION="${AWS_REGION:-us-east-1}"

@@ -1,24 +1,29 @@
 test_crud_round_trip (test_dynamo_repository.DynamoRepositoryTests.test_crud_round_trip) ... ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
+test_boolean_is_not_a_number (test_handler.HandlerTests.test_boolean_is_not_a_number) ... ok
+test_create_and_read (test_handler.HandlerTests.test_create_and_read) ... ok
+test_create_duplicate_returns_409 (test_handler.HandlerTests.test_create_duplicate_returns_409) ... ok
+test_create_missing_fields (test_handler.HandlerTests.test_create_missing_fields) ... ok
+test_create_rejects_bad_json (test_handler.HandlerTests.test_create_rejects_bad_json) ... ok
+test_create_rejects_invalid_values (test_handler.HandlerTests.test_create_rejects_invalid_values) ... ok
+test_delete (test_handler.HandlerTests.test_delete) ... ok
+test_health (test_handler.HandlerTests.test_health) ... ok
+test_invalid_signal_id_in_path (test_handler.HandlerTests.test_invalid_signal_id_in_path) ... ok
+test_list (test_handler.HandlerTests.test_list) ... ok
+test_method_not_allowed (test_handler.HandlerTests.test_method_not_allowed) ... ok
+test_partial_update (test_handler.HandlerTests.test_partial_update) ... ok
+test_remaining_seconds_never_negative (test_handler.HandlerTests.test_remaining_seconds_never_negative) ... ok
+test_simulator_cannot_override_manual (test_handler.HandlerTests.test_simulator_cannot_override_manual) ... ok
+test_simulator_updates_its_own_signal (test_handler.HandlerTests.test_simulator_updates_its_own_signal) ... ok
+test_unknown_route (test_handler.HandlerTests.test_unknown_route) ... ok
+test_update_id_mismatch (test_handler.HandlerTests.test_update_id_mismatch) ... ok
+test_update_missing_returns_404 (test_handler.HandlerTests.test_update_missing_returns_404) ... ok
+test_header_name_is_case_insensitive (test_handler.OperatorKeyTests.test_header_name_is_case_insensitive) ... ok
+test_reads_stay_public (test_handler.OperatorKeyTests.test_reads_stay_public) ... ok
+test_write_with_key_succeeds (test_handler.OperatorKeyTests.test_write_with_key_succeeds) ... ok
+test_write_with_wrong_key_is_401 (test_handler.OperatorKeyTests.test_write_with_wrong_key_is_401) ... ok
+test_write_without_key_is_401 (test_handler.OperatorKeyTests.test_write_without_key_is_401) ... ok
 
 ----------------------------------------------------------------------
-Ran 19 tests in 1.271s
+Ran 24 tests in 3.196s
 
 OK

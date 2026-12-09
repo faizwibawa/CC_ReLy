@@ -62,7 +62,7 @@ Resources:
       Description: ReLy REST API - CRUD for TrafficSignal records
       Runtime: python3.12
       Handler: handler.lambda_handler
-      Role: !Ref LabRoleArn                 # Academy sandbox: custom roles cannot be created
+      Role: !Ref LabRoleArn                 # AWS Academy Learner Lab: custom roles cannot be created
       MemorySize: 128
       Timeout: 10
       Code:
@@ -76,7 +76,7 @@ Resources:
         - Key: project
           Value: ReLy
 
-  # Replaces Amazon API Gateway, which is not permitted in the AWS Academy sandbox.
+  # Used instead of Amazon API Gateway (denied in AWS Academy when this was designed; see docs/architecture.md).
   SignalHandlerUrl:
     Type: AWS::Lambda::Url
     Properties:

@@ -136,7 +136,7 @@ so it can never overwrite an operator's manual edit (atomic DynamoDB condition).
 - **Other server-side protection:** strict input validation and atomic conditional writes.
 - **CORS:** methods `GET, POST, PUT, DELETE`; headers `content-type, x-operator-key`; origin
   is the deploy parameter `AllowedOrigin` (`*` by default; set
-  `RELY_ALLOWED_ORIGIN=https://rely-five.vercel.app` to restrict it).
+  `RELY_ALLOWED_ORIGIN=https://cc-re-ly.vercel.app` to restrict it).
 - **Limitations and next steps:** one shared key is not per-user authentication, and the
   Function URL has no rate limiting. Next: Amazon Cognito sign-in for operators,
   `AuthType: AWS_IAM` with SigV4-signed requests for the simulator, and throttling (API

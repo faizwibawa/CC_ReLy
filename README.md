@@ -11,7 +11,7 @@ on AWS (Lambda Function URL → Lambda → DynamoDB), deployed with CloudFormati
 > **All traffic data is simulated.** No real traffic controllers, city systems or live
 > traffic feeds are connected. Phase times, congestion and coordinates are approximate.
 
-**Live app:** https://rely-five.vercel.app (shows demo data when no API URL is configured;
+**Live app:** https://cc-re-ly.vercel.app (shows demo data when no API URL is configured;
 the AWS backend runs only during lab sessions) · **Course:** Cloud Computing, individual project · **Track:** C — Serverless
 
 ---
@@ -128,7 +128,7 @@ there is no rate limiting. Next steps would be Amazon Cognito sign-in for operat
    ```
    To keep the same key across redeploys, run it as
    `RELY_OPERATOR_KEY=<your key> bash infrastructure/deploy.sh`; otherwise a new key is
-   generated each time. Optional: `RELY_ALLOWED_ORIGIN=https://rely-five.vercel.app`
+   generated each time. Optional: `RELY_ALLOWED_ORIGIN=https://cc-re-ly.vercel.app`
    restricts CORS to the hosted app.
 4. Smoke test (in CloudShell or on your PC):
    ```bash

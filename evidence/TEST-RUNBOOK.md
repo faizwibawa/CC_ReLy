@@ -8,7 +8,7 @@ it comes last.
 **Where things run**
 - **CloudShell** (bash): deployment, `curl`, smoke test, AWS CLI checks.
 - **Your PC** (PowerShell): simulator and the web app. The simulator reads `.env` itself.
-- **Browser**: AWS console and the app (https://rely-five.vercel.app or `npm run dev`).
+- **Browser**: AWS console and the app (https://cc-re-ly.vercel.app or `npm run dev`).
 
 **Before every screenshot:** crop or blur the **account ID**, the **full Function URL**
 (leave `https://…lambda-url.us-east-1.on.aws` at most) and the **operator key**. Never commit

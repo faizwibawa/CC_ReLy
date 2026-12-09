@@ -12,7 +12,7 @@
 | README: architecture, AWS services, endpoints, deployment, cleanup | [`README.md`](README.md) |
 | Testing evidence | [`evidence/README.md`](evidence/README.md) · runbook: [`evidence/TEST-RUNBOOK.md`](evidence/TEST-RUNBOOK.md) |
 | Demo video (3–5 min) | *add link — set to "anyone with the link"* |
-| Hosted app | https://rely-five.vercel.app (demo data while no API URL is configured) |
+| Hosted app | https://cc-re-ly.vercel.app (demo data while no API URL is configured) |
 
 ## Package contents vs. requirements
 

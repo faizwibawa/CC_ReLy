@@ -35,7 +35,7 @@ On your own computer: put `RELY_API_URL`, `RELY_OPERATOR_KEY` and `VITE_API_BASE
 
 Keep the same key across redeploys: `RELY_OPERATOR_KEY=<key> bash infrastructure/deploy.sh`.
 Restrict CORS to the hosted app:
-`RELY_ALLOWED_ORIGIN=https://rely-five.vercel.app bash infrastructure/deploy.sh`.
+`RELY_ALLOWED_ORIGIN=https://cc-re-ly.vercel.app bash infrastructure/deploy.sh`.
 
 ## 4. Verification checklist
 - [ ] `deploy.sh` ends with `HTTP 200` from `GET /`

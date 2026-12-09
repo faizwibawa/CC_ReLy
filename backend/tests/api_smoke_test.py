@@ -27,11 +27,15 @@ def load_env():
                     os.environ.setdefault(key.strip(), val.strip())
 
 
-def request(base, method, path, body=None):
+def request(base, method, path, body=None, key=None):
+    """key=None sends RELY_OPERATOR_KEY (if set); key="" sends no key; other values are sent as-is."""
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(
-        base + path, data=data, method=method, headers={"Content-Type": "application/json"}
-    )
+    if key is None:
+        key = os.environ.get("RELY_OPERATOR_KEY", "")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["x-operator-key"] = key
+    req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as res:
             raw = res.read().decode()
@@ -101,6 +105,15 @@ def main():
 
     s, b = request(base, "GET", "/signals/DOES-NOT-EXIST")
     check("Missing record -> 404   GET /signals/{id}", s, 404)
+
+    # Security: write routes without / with a wrong operator key must be refused.
+    if os.environ.get("RELY_OPERATOR_KEY"):
+        s, b = request(base, "PUT", f"/signals/{sid}", {"current_phase": "RED"}, key="")
+        check("No operator key -> 401  PUT /signals/{id}", s, 401)
+        s, b = request(base, "DELETE", f"/signals/{sid}", key="wrong-key-0123456789")
+        check("Wrong operator key -> 401 DELETE", s, 401)
+        s, b = request(base, "GET", f"/signals/{sid}", key="")
+        check("Reads stay public -> 200 GET (no key)", s, 200)
 
     s, b = request(base, "DELETE", f"/signals/{sid}")
     check("Delete                  DELETE /signals/{id}", s, 200)

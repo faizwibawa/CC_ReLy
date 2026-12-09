@@ -16,6 +16,13 @@ Parameters:
   TableName:
     Type: String
     Default: ReLy-TrafficSignals
+  OperatorKey:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: >-
+      Shared secret required in the x-operator-key header for POST/PUT/DELETE.
+      Supplied by deploy.sh from RELY_OPERATOR_KEY; never stored in the repository.
   AllowedOrigin:
     Type: String
     Default: '*'
@@ -55,7 +62,7 @@ Resources:
       Description: ReLy REST API - CRUD for TrafficSignal records
       Runtime: python3.12
       Handler: handler.lambda_handler
-      Role: !Ref LabRoleArn                 # Academy sandbox: custom roles cannot be created
+      Role: !Ref LabRoleArn                 # AWS Academy Learner Lab: custom roles cannot be created
       MemorySize: 128
       Timeout: 10
       Code:
@@ -64,11 +71,12 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref SignalsTable
+          OPERATOR_KEY: !Ref OperatorKey
       Tags:
         - Key: project
           Value: ReLy
 
-  # Replaces Amazon API Gateway, which is not permitted in the AWS Academy sandbox.
+  # Used instead of Amazon API Gateway (denied in AWS Academy when this was designed; see docs/architecture.md).
   SignalHandlerUrl:
     Type: AWS::Lambda::Url
     Properties:
@@ -84,6 +92,7 @@ Resources:
           - DELETE
         AllowHeaders:
           - content-type
+          - x-operator-key
         MaxAge: 300
 
   # Public Function URLs need both permissions below.

@@ -1,23 +1,35 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, ArrowRight, Bell, Check, ChevronRight, CircleGauge, Edit3,
-  ExternalLink, LocateFixed, Map, MapPin, Mic, Moon, Navigation, Plus,
-  RefreshCw, Route, Search, Settings2, Signal, Sun, Trash2, X, Zap,
+  AlertTriangle, ExternalLink, Lock, MapPin, Moon, Navigation, Pencil, Plus, RefreshCw,
+  KeyRound, Route, Search, Settings2, Sun, TrafficCone, Trash2, Vibrate, Volume2, WifiOff, X,
 } from "lucide-react";
 import * as api from "./api/signals";
+import { API_BASE_URL } from "./config";
 import { buildGoogleMapsLink } from "./lib/maps";
+import { haversineM, speedAdvice } from "./lib/glosa";
+import { buzz, loadPrefs, savePrefs, speak } from "./lib/feedback";
 import { MOCK_SIGNALS } from "./mockData";
+import { LogoFull } from "./components/Logo";
+import {
+  AlertBanner, CongestionChip, ConfidenceMeter, Countdown, Divider, FilterChip, PHASE_LABEL, PhaseChip,
+  PhaseRing, Sheet, SourceChip, SpeedAdviceCard, StatePlaceholder, Switch, TrafficLight,
+} from "./components/ui";
 import type { CongestionLevel, DataSource, Phase, SignalInput, TrafficSignal } from "./types";
 
 type Tab = "trip" | "drive" | "signals" | "admin";
 type Toast = { id: number; kind: "ok" | "error"; text: string };
 const PHASES: Phase[] = ["RED", "YELLOW", "GREEN"];
 const CONGESTION: CongestionLevel[] = ["FREE", "MODERATE", "HEAVY"];
-const phaseHex = { RED: "#EF4444", YELLOW: "#F59E0B", GREEN: "#22C55E" };
+/** Demo distances along the Tugu → Kraton route, used when the browser has no GPS fix nearby. */
+const DEMO_DISTANCE_M = [350, 650, 1000, 1400, 1800];
+/** API data older than this is treated as stale (the simulator writes on every phase change). */
+const STALE_AFTER_MS = 5 * 60_000;
+
+// New signals created by an operator are manual entries; the simulator writes its own records.
 const emptySignal: SignalInput = {
   signal_id: "", location: "", latitude: -7.79, longitude: 110.367,
   current_phase: "RED", remaining_seconds: 20, confidence_score: 0.9,
-  congestion_level: "MODERATE", detour: null, data_source: "SIMULATOR",
+  congestion_level: "MODERATE", detour: null, data_source: "MANUAL",
 };
 
 function secondsLeft(signal: TrafficSignal, now: number) {
@@ -28,9 +40,18 @@ function secondsLeft(signal: TrafficSignal, now: number) {
 }
 
 function age(date: string, now: number) {
-  const seconds = Math.max(0, Math.floor((now - new Date(date).getTime()) / 1000));
-  return seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ago`;
+  const s = Math.max(0, Math.floor((now - new Date(date).getTime()) / 1000));
+  return s < 60 ? `${s} dtk lalu` : s < 3600 ? `${Math.floor(s / 60)} mnt lalu` : `${Math.floor(s / 3600)} jam lalu`;
 }
+
+/**
+ * Route order for the demo route Tugu → Kraton. The API returns a DynamoDB scan (unordered),
+ * so signals are sorted by `demo_route.signal_order` from simulator/signals_seed.json;
+ * any other signal follows, north → south (descending latitude).
+ */
+const ROUTE_ORDER = ["YK-TUGU-01", "YK-PSKM-02", "YK-NOLKM-03", "YK-GDMN-04", "YK-NGBN-05"];
+const rank = (s: TrafficSignal) => { const i = ROUTE_ORDER.indexOf(s.signal_id); return i < 0 ? ROUTE_ORDER.length : i; };
+const byRoute = (a: TrafficSignal, b: TrafficSignal) => rank(a) - rank(b) || b.latitude - a.latitude;
 
 function openMaps(signals: TrafficSignal[], waypoint?: { lat: number; lng: number } | null) {
   if (signals.length < 2) return;
@@ -41,155 +62,202 @@ function openMaps(signals: TrafficSignal[], waypoint?: { lat: number; lng: numbe
   ), "_blank", "noopener,noreferrer");
 }
 
-function Toggle({ value, onChange, label }: { value: boolean; onChange: () => void; label: string }) {
-  return (
-    <button role="switch" aria-checked={value} aria-label={label} onClick={onChange}
-      className={`relative h-8 w-14 shrink-0 rounded-full transition ${value ? "bg-cyan-400" : "bg-slate-300 dark:bg-slate-700"}`}>
-      <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition ${value ? "left-7" : "left-1"}`} />
-    </button>
-  );
+/* ---------------------------------------------------------------- GPS */
+function usePosition(enabled: boolean) {
+  const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
+  useEffect(() => {
+    if (!enabled || !("geolocation" in navigator)) return;
+    const id = navigator.geolocation.watchPosition(
+      (p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude }),
+      () => setPos(null),
+      { enableHighAccuracy: true, maximumAge: 5000 },
+    );
+    return () => navigator.geolocation.clearWatch(id);
+  }, [enabled]);
+  return pos;
 }
 
-function PhaseBadge({ phase, compact = false }: { phase: Phase; compact?: boolean }) {
+/* ------------------------------------------------------------- header */
+function Header({ title, dark, setDark, mock }: { title: string; dark: boolean; setDark: () => void; mock: boolean }) {
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full font-bold tracking-wide ${compact ? "px-2.5 py-1 text-[10px]" : "px-3 py-1.5 text-xs"}`}
-      style={{ color: phaseHex[phase], backgroundColor: `${phaseHex[phase]}18` }}>
-      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: phaseHex[phase] }} />{phase}
-    </span>
-  );
-}
-
-function CongestionPill({ level }: { level: CongestionLevel }) {
-  const classes = {
-    FREE: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
-    MODERATE: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    HEAVY: "bg-red-500/15 text-red-600 dark:text-red-300",
-  };
-  return <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wide ${classes[level]}`}>{level} TRAFFIC</span>;
-}
-
-function TrafficLight({ active, large = false }: { active: Phase; large?: boolean }) {
-  return (
-    <div className={`flex shrink-0 flex-col rounded-[22px] border border-white/10 bg-[#060a10] shadow-xl ${large ? "w-[74px] gap-3 p-3.5" : "w-12 gap-2 p-2"}`}>
-      {PHASES.map((phase) => <span key={phase} className="aspect-square rounded-full border border-white/10"
-        style={{ background: active === phase ? phaseHex[phase] : "#18212d", boxShadow: active === phase ? `0 0 24px ${phaseHex[phase]}99` : "none" }} />)}
-    </div>
-  );
-}
-
-function Header({ title, dark, setDark }: { title: string; dark: boolean; setDark: () => void }) {
-  return (
-    <header className="sticky top-0 z-30 bg-slate-50/90 px-5 pb-3 pt-[max(16px,env(safe-area-inset-top))] backdrop-blur-xl dark:bg-[#07111f]/90">
-      <div className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="grid h-9 w-9 place-items-center rounded-xl bg-cyan-400 text-slate-950"><Signal size={20} /></span>
-          <span className="text-base font-bold">ReLy</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[9px] font-bold tracking-[.12em] text-amber-700 dark:text-amber-300">SIMULATED DATA</span>
-          <button onClick={setDark} className="touch grid w-12 place-items-center rounded-full border bg-white dark:border-slate-700 dark:bg-slate-900" aria-label="Toggle theme">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
+    <header className="sticky top-0 z-30 bg-canvas/95 px-4 pb-3 pt-[max(12px,env(safe-area-inset-top))] backdrop-blur-xl">
+      <div className="mb-2 flex items-center justify-between">
+        <LogoFull size={30} />
+        <div className="flex items-center gap-1">
+          <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold tracking-[.08em] ${mock ? "bg-yellow-container text-yellow-on" : "bg-accent-container text-accent-on-container"}`}>
+            {mock ? "DATA DEMO" : "LIVE · SIMULATOR"}
+          </span>
+          <button onClick={setDark} className="icon-btn" aria-label="Ganti tema">{dark ? <Sun size={20} /> : <Moon size={20} />}</button>
         </div>
       </div>
-      <h1 className="text-[28px] font-bold tracking-tight">{title}</h1>
+      <h1 className="text-[28px] font-bold leading-9">{title}</h1>
     </header>
   );
 }
 
+/* ------------------------------------------------------------- items */
+function SignalListItem({ signal, now, onClick }: { signal: TrafficSignal; now: number; onClick?: () => void }) {
+  return (
+    <button onClick={onClick} className="flex min-h-[72px] w-full items-center gap-3 py-3 text-left">
+      <TrafficLight phase={signal.current_phase} size="s" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-base font-semibold">{signal.location}</p>
+        <p className="truncate font-mono text-[11px] text-ink-3">{signal.signal_id} · update {age(signal.updated_at, now)}</p>
+        <div className="mt-1.5 flex flex-wrap gap-1.5"><PhaseChip phase={signal.current_phase} /><CongestionChip level={signal.congestion_level} /></div>
+      </div>
+      <Countdown size="s" phase={signal.current_phase} seconds={secondsLeft(signal, now)} />
+    </button>
+  );
+}
+
+function TimelineItem({ signal, now, last, distance }: { signal: TrafficSignal; now: number; last: boolean; distance: number }) {
+  const color = { RED: "bg-red", YELLOW: "bg-yellow", GREEN: "bg-green" }[signal.current_phase];
+  return (
+    <div className="flex gap-3">
+      <div className="flex w-6 flex-col items-center">
+        <span className={`mt-1 h-3.5 w-3.5 rounded-full ring-[3px] ring-surface ${color}`} />
+        {!last && <span className="w-0.5 flex-1 bg-line-strong" />}
+      </div>
+      <div className="min-w-0 flex-1 pb-4">
+        <p className="truncate text-sm font-semibold">{signal.location}</p>
+        <p className="text-xs text-ink-3">{(distance / 1000).toFixed(1).replace(".", ",")} km · {PHASE_LABEL[signal.current_phase]} sekarang · <CongestionText level={signal.congestion_level} /></p>
+      </div>
+      <Countdown size="s" phase={signal.current_phase} seconds={secondsLeft(signal, now)} />
+    </div>
+  );
+}
+const CongestionText = ({ level }: { level: CongestionLevel }) => <>{({ FREE: "lancar", MODERATE: "padat", HEAVY: "macet" })[level]}</>;
+
+/* ------------------------------------------------------------ screens */
 function TripScreen({ signals, now, onDrive }: { signals: TrafficSignal[]; now: number; onDrive: () => void }) {
   const red = signals.filter((s) => s.current_phase === "RED").length;
-  const worst = signals.some((s) => s.congestion_level === "HEAVY") ? "HEAVY" : signals.some((s) => s.congestion_level === "MODERATE") ? "MODERATE" : "FREE";
+  const heavy = signals.filter((s) => s.congestion_level === "HEAVY").length;
+  const worst: CongestionLevel = heavy ? "HEAVY" : signals.some((s) => s.congestion_level === "MODERATE") ? "MODERATE" : "FREE";
+  const seg = { RED: "bg-red", YELLOW: "bg-yellow", GREEN: "bg-green" };
   return (
-    <div className="px-5 pb-7">
-      <section className="mobile-card mb-4 p-4">
-        <p className="mb-3 text-xs font-semibold uppercase tracking-[.15em] text-slate-500">Where to?</p>
-        <div className="relative mb-3 pl-7 before:absolute before:bottom-5 before:left-[7px] before:top-5 before:w-px before:bg-slate-300 dark:before:bg-slate-700">
-          <span className="absolute left-0 top-[18px] h-3.5 w-3.5 rounded-full border-4 border-cyan-400 bg-white dark:bg-slate-900" />
-          <span className="absolute bottom-[18px] left-0 h-3.5 w-3.5 rounded-sm bg-red-500" />
-          <input className="mobile-field mb-2" defaultValue="Tugu Junction" aria-label="Origin" />
-          <input className="mobile-field" defaultValue="Kraton Yogyakarta" aria-label="Destination" />
-        </div>
-        <button className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-cyan-400/10 px-3 text-sm font-semibold text-cyan-700 dark:text-cyan-300"><Zap size={16} /> Demo route: Tugu → Kraton</button>
-      </section>
-
-      <section className="mobile-card mb-5 overflow-hidden">
-        <div className="border-b p-4 dark:border-slate-800"><p className="text-sm font-semibold">Route insight</p><p className="mt-1 text-xs text-slate-500">Approx. 4.2 km · 18 min</p></div>
-        <div className="grid grid-cols-3 divide-x dark:divide-slate-800">
-          <div className="p-4"><strong className="text-2xl">{signals.length}</strong><p className="mt-1 text-[10px] uppercase tracking-wide text-slate-500">Signals</p></div>
-          <div className="p-4"><strong className="text-2xl text-red-500">{red}</strong><p className="mt-1 text-[10px] uppercase tracking-wide text-slate-500">Red now</p></div>
-          <div className="p-4"><strong className="text-sm text-red-500">{worst}</strong><p className="mt-2 text-[10px] uppercase tracking-wide text-slate-500">Worst flow</p></div>
+    <div className="space-y-4 px-4 pb-6">
+      <section className="card p-4">
+        <p className="label-caps mb-3">Rute demo</p>
+        <div className="relative space-y-2 pl-7">
+          <span className="absolute left-[7px] top-6 h-[calc(100%-48px)] w-0.5 bg-line-strong" />
+          <span className="absolute left-0 top-[18px] h-4 w-4 rounded-full border-4 border-accent bg-surface" />
+          <span className="absolute bottom-[18px] left-0.5 h-3 w-3 rounded-sm bg-red" />
+          <input className="field" defaultValue="Tugu Yogyakarta" aria-label="Asal" />
+          <input className="field" defaultValue="Kraton Yogyakarta" aria-label="Tujuan" />
         </div>
       </section>
 
-      <div className="mb-3 flex items-center justify-between"><h2 className="text-base font-semibold">Signals on your route</h2><span className="text-xs text-slate-500">In order</span></div>
-      <section className="mobile-card mb-5 p-4">
-        {signals.map((signal, index) => (
-          <div key={signal.signal_id} className="relative flex gap-3 pb-5 last:pb-0">
-            {index < signals.length - 1 && <span className="absolute left-[9px] top-5 h-full w-px bg-slate-200 dark:bg-slate-700" />}
-            <span className="relative z-10 mt-1 h-5 w-5 shrink-0 rounded-full border-[5px] border-white dark:border-[#101d2d]" style={{ backgroundColor: phaseHex[signal.current_phase], boxShadow: `0 0 0 1px ${phaseHex[signal.current_phase]}55` }} />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-start justify-between gap-2"><div><p className="truncate text-sm font-semibold">{signal.location}</p><p className="mt-0.5 font-mono text-[10px] text-slate-500">{signal.signal_id}</p></div><strong className="text-base tabular-nums">{secondsLeft(signal, now)}s</strong></div>
-              <div className="mt-2 flex gap-2"><PhaseBadge phase={signal.current_phase} compact /><CongestionPill level={signal.congestion_level} /></div>
-            </div>
-          </div>
-        ))}
+      <section className="card space-y-3 p-5">
+        <p className="flex items-baseline gap-2"><span className="text-[28px] font-bold">18 mnt</span><span className="text-base text-ink-2">· 4,2 km</span></p>
+        <p className="text-sm text-ink-2">Via Jl. Malioboro · {signals.length} lampu di rute</p>
+        <div className="flex gap-[3px]">{signals.map((s) => <span key={s.signal_id} className={`h-2 flex-1 rounded-full ${seg[s.current_phase]}`} />)}</div>
+        <div className="flex flex-wrap items-center gap-2"><CongestionChip level={worst} /><span className="text-xs text-ink-3">{red} merah sekarang · {heavy} simpang macet</span></div>
       </section>
-      <button onClick={onDrive} className="primary-action mb-3"><Navigation size={20} /> Start driving</button>
-      <button onClick={() => openMaps(signals)} className="secondary-action"><ExternalLink size={18} /> Open in Google Maps</button>
+
+      <div className="flex items-center justify-between"><h2 className="text-base font-semibold">Lampu di rutemu</h2><span className="text-xs text-ink-3">urut sesuai rute</span></div>
+      <section className="card px-4 pt-4">
+        {signals.map((s, i) => <TimelineItem key={s.signal_id} signal={s} now={now} last={i === signals.length - 1} distance={DEMO_DISTANCE_M[i] ?? (i + 1) * 400} />)}
+        {!signals.length && <StatePlaceholder icon={<TrafficCone size={32} />} title="Belum ada sinyal" text="Tambahkan sinyal di tab Operator atau jalankan simulator." />}
+      </section>
+      <button onClick={onDrive} disabled={!signals.length} className="btn-primary btn-lg w-full"><Navigation size={20} /> Mulai Drive</button>
+      <button onClick={() => openMaps(signals)} disabled={signals.length < 2} className="btn-outlined btn-lg w-full"><ExternalLink size={18} /> Buka di Google Maps</button>
     </div>
   );
 }
 
-function DriveScreen({ signals, now }: { signals: TrafficSignal[]; now: number }) {
+function DriveScreen({ signals, now, mock }: { signals: TrafficSignal[]; now: number; mock: boolean }) {
+  const [prefs, setPrefs] = useState(loadPrefs);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const position = usePosition(signals.length > 0);
   const next = signals[0];
   const after = signals[1];
-  const [voice, setVoice] = useState(true);
-  const [vibrate, setVibrate] = useState(true);
-  if (!next) return <Empty title="No route loaded" text="Choose a route in Trip to start driving." />;
-  const alert = next.current_phase === "RED" && next.congestion_level === "HEAVY";
+
+  // Real GPS distance when the user is near the route (< 5 km); otherwise the demo distance.
+  const gpsDistance = next && position ? haversineM(position, { lat: next.latitude, lng: next.longitude }) : null;
+  const usingGps = gpsDistance != null && gpsDistance < 5000;
+  const distance = usingGps ? gpsDistance! : DEMO_DISTANCE_M[0];
+  const left = next ? secondsLeft(next, now) : 0;
+  const stale = !!next && !mock && now - new Date(next.updated_at).getTime() > STALE_AFTER_MS;
+  const advice = next ? speedAdvice({ distanceM: distance, phase: next.current_phase, secondsLeft: left, location: next.location, stale }) : null;
+  const alert = !!next && next.current_phase === "RED" && next.congestion_level === "HEAVY" && dismissed !== next.signal_id;
+
+  // Speak / vibrate only when the advice or phase actually changes, not every second.
+  const cue = next && advice ? `${next.signal_id}|${next.current_phase}|${advice.state}|${alert}` : "";
+  const lastCue = useRef("");
+  useEffect(() => {
+    if (!cue || cue === lastCue.current || !advice || !next) return;
+    lastCue.current = cue;
+    if (prefs.voice) {
+      const line = alert ? `Awas, ${next.location} merah dan macet. Ada rute alternatif.`
+        : advice.state === "Maintain" ? `Pertahankan ${advice.speedKmh} kilometer per jam.`
+        : advice.state === "SlowDown" ? `Pelankan ke ${advice.speedKmh} kilometer per jam.`
+        : advice.state === "Stop" ? "Bersiap berhenti." : "";
+      if (line) speak(line);
+    }
+    if (prefs.vibrate) buzz(alert ? "alert" : advice.state === "Stop" ? "stop" : "go");
+  }, [cue, advice, alert, next, prefs]);
+
+  const toggle = (k: "voice" | "vibrate") => setPrefs((p) => { const n = { ...p, [k]: !p[k] }; savePrefs(n); return n; });
+
+  if (!next || !advice) return <StatePlaceholder icon={<Route size={32} />} title="Belum ada rute" text="Pilih rute di tab Rute untuk mulai Drive." />;
   return (
-    <div className="px-5 pb-7">
-      <div className="mb-4 flex items-center gap-2 text-sm text-slate-400"><Navigation size={16} className="text-cyan-400" /> Driving to Kraton · 4.2 km</div>
+    <div className="space-y-3 px-4 pb-6">
+      <p className="flex items-center gap-2 text-sm text-ink-2"><Navigation size={16} className="text-accent" /> Menuju Kraton · {usingGps ? "jarak dari GPS" : "jarak demo"}</p>
       {alert && (
-        <section className="mb-4 rounded-3xl border border-red-500/30 bg-gradient-to-br from-red-500/20 to-amber-500/10 p-5">
-          <div className="mb-3 flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-2xl bg-red-500 text-white"><AlertTriangle size={24} /></span><div><p className="text-lg font-bold">Heavy traffic + red light ahead</p><p className="text-sm text-slate-400">A faster option is available</p></div></div>
-          <p className="mb-4 rounded-xl bg-black/10 p-3 text-sm font-medium dark:bg-black/20">{next.detour?.label}</p>
-          <button onClick={() => openMaps(signals, next.detour)} className="primary-action !bg-amber-400"><Route size={21} /> Take detour</button>
-          <button className="mt-2 min-h-12 w-full text-sm font-semibold text-slate-400">Stay on route</button>
-        </section>
+        <>
+          <AlertBanner kind="danger" title="MERAH + MACET di depan" onClose={() => setDismissed(next.signal_id)}>{next.location} macet. {next.detour ? "Ada rute alternatif." : "Pertimbangkan jalan lain."}</AlertBanner>
+          {next.detour && (
+            <section className="card-high space-y-3 border-[1.5px] border-accent p-5">
+              <p className="flex items-center gap-2 font-semibold"><Route size={20} className="text-accent" /> Rute alternatif</p>
+              <p className="text-sm text-ink-2">{next.detour.label}</p>
+              <div className="flex justify-end gap-2"><button className="btn-text" onClick={() => setDismissed(next.signal_id)}>Abaikan</button><button className="btn-primary" onClick={() => openMaps(signals, next.detour)}>Ambil rute</button></div>
+            </section>
+          )}
+        </>
       )}
-      <section className="mb-4 rounded-[30px] border border-slate-800 bg-[#0a1421] p-6 text-white shadow-2xl">
-        <div className="mb-7 flex items-start justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[.18em] text-cyan-300">Next signal · 350 m</p><p className="max-w-[210px] text-lg font-semibold">{next.location}</p></div><LocateFixed size={22} className="text-slate-500" /></div>
-        <div className="flex items-center gap-6">
-          <TrafficLight active={next.current_phase} large />
-          <div><p className="text-2xl font-black tracking-wide" style={{ color: phaseHex[next.current_phase] }}>{next.current_phase}</p><p className="mt-1 text-[68px] font-bold leading-none tracking-[-.06em] tabular-nums">{secondsLeft(next, now)}<span className="ml-1 text-2xl text-slate-500">s</span></p><div className="mt-4"><CongestionPill level={next.congestion_level} /></div></div>
+      <SpeedAdviceCard advice={advice} />
+      <section className="card flex items-center gap-4 p-4">
+        <PhaseRing phase={next.current_phase} seconds={left} total={Math.max(left, next.remaining_seconds, 30)} size={alert ? 124 : 156} />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p className="label-caps">Lampu berikutnya</p>
+          <p className="text-xl font-semibold leading-6">{next.location}</p>
+          <p className="text-2xl font-semibold text-ink-2">{Math.round(distance)} m</p>
+          <ConfidenceMeter score={next.confidence_score} />
         </div>
       </section>
-      {after && <section className="mobile-card mb-4 flex min-h-20 items-center gap-3 p-4"><span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">After<br />that</span><span className="h-8 w-px bg-slate-200 dark:bg-slate-700" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{after.location}</p><div className="mt-1 flex items-center gap-2"><PhaseBadge phase={after.current_phase} compact /><span className="text-xs text-slate-500">650 m</span></div></div><ChevronRight size={18} className="text-slate-500" /></section>}
-      <section className="mobile-card divide-y dark:divide-slate-800">
-        <div className="flex min-h-[68px] items-center gap-3 px-4"><Mic size={20} className="text-cyan-500" /><div className="flex-1"><p className="text-sm font-semibold">Voice alerts</p><p className="text-xs text-slate-500">Speak signal warnings</p></div><Toggle value={voice} onChange={() => setVoice(!voice)} label="Voice alerts" /></div>
-        <div className="flex min-h-[68px] items-center gap-3 px-4"><Bell size={20} className="text-cyan-500" /><div className="flex-1"><p className="text-sm font-semibold">Vibration</p><p className="text-xs text-slate-500">Haptic warning nearby</p></div><Toggle value={vibrate} onChange={() => setVibrate(!vibrate)} label="Vibration alerts" /></div>
+      {after && (
+        <section className="card p-4">
+          <p className="label-caps mb-2">Setelahnya</p>
+          <div className="flex items-center gap-3"><TrafficLight phase={after.current_phase} size="s" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{after.location}</p><p className="text-xs text-ink-3">{PHASE_LABEL[after.current_phase]} sekarang</p></div><Countdown size="s" phase={after.current_phase} seconds={secondsLeft(after, now)} /></div>
+        </section>
+      )}
+      <section className="card divide-y divide-line">
+        <div className="flex min-h-16 items-center gap-4 px-4"><Volume2 size={22} className="text-ink-2" /><div className="flex-1"><p className="text-base">Peringatan suara</p><p className="text-xs text-ink-3">Bacakan saran kecepatan</p></div><Switch value={prefs.voice} onChange={() => toggle("voice")} label="Peringatan suara" /></div>
+        <div className="flex min-h-16 items-center gap-4 px-4"><Vibrate size={22} className="text-ink-2" /><div className="flex-1"><p className="text-base">Getar</p><p className="text-xs text-ink-3">Pola beda untuk hijau / berhenti</p></div><Switch value={prefs.vibrate} onChange={() => toggle("vibrate")} label="Getar" /></div>
       </section>
     </div>
   );
 }
 
+type SignalFilter = "ALL" | Phase | "HEAVY";
 function SignalsScreen({ signals, now, onSelect }: { signals: TrafficSignal[]; now: number; onSelect: (s: TrafficSignal) => void }) {
   const [query, setQuery] = useState("");
-  const filtered = signals.filter((s) => `${s.signal_id} ${s.location}`.toLowerCase().includes(query.toLowerCase()));
+  const [filter, setFilter] = useState<SignalFilter>("ALL");
+  const filtered = signals.filter((s) =>
+    `${s.signal_id} ${s.location}`.toLowerCase().includes(query.toLowerCase()) &&
+    (filter === "ALL" || (filter === "HEAVY" ? s.congestion_level === "HEAVY" : s.current_phase === filter)));
+  const filters: [SignalFilter, string][] = [["ALL", "Semua"], ["RED", "Merah"], ["YELLOW", "Kuning"], ["GREEN", "Hijau"], ["HEAVY", "Macet"]];
   return (
-    <div className="px-5 pb-7">
-      <div className="relative mb-4"><Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} /><input className="mobile-field !h-13 !pl-11" placeholder="Search signals" value={query} onChange={(e) => setQuery(e.target.value)} /></div>
-      <p className="mb-3 text-xs font-semibold uppercase tracking-[.14em] text-slate-500">{filtered.length} signals nearby</p>
-      <div className="space-y-3">
-        {filtered.map((signal) => (
-          <button key={signal.signal_id} onClick={() => onSelect(signal)} className="mobile-card min-h-[124px] w-full p-4 text-left transition active:scale-[.99]">
-            <div className="mb-3 flex items-start justify-between gap-2"><div className="min-w-0"><p className="truncate text-sm font-semibold">{signal.location}</p><p className="mt-1 font-mono text-[10px] text-slate-500">{signal.signal_id} · updated {age(signal.updated_at, now)}</p></div><ChevronRight className="shrink-0 text-slate-500" size={19} /></div>
-            <div className="mb-3 flex items-center gap-2"><PhaseBadge phase={signal.current_phase} /><strong className="mr-auto tabular-nums">{secondsLeft(signal, now)}s</strong><CongestionPill level={signal.congestion_level} /></div>
-            <div className="flex items-center gap-3"><span className="text-[10px] text-slate-500">Confidence</span><div className="h-1.5 flex-1 rounded-full bg-slate-200 dark:bg-slate-800"><div className="h-full rounded-full bg-cyan-400" style={{ width: `${signal.confidence_score * 100}%` }} /></div><span className="text-[10px] font-semibold">{Math.round(signal.confidence_score * 100)}%</span></div>
-          </button>
-        ))}
+    <div className="px-4 pb-6">
+      <div className="mb-3 flex h-14 items-center gap-3 rounded-full bg-surface-high px-4">
+        <Search size={22} className="text-ink-2" />
+        <input className="h-full flex-1 bg-transparent text-base outline-none placeholder:text-ink-3" placeholder="Cari simpang atau ID sinyal…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Cari sinyal" />
+        {query && <button onClick={() => setQuery("")} aria-label="Hapus pencarian" className="text-ink-2"><X size={20} /></button>}
       </div>
-      {!filtered.length && <Empty title="No signals found" text="Try a different ID or location." />}
+      <div className="-mx-4 mb-2 flex gap-2 overflow-x-auto px-4 pb-1">{filters.map(([k, l]) => <FilterChip key={k} selected={filter === k} onClick={() => setFilter(k)}>{l}</FilterChip>)}</div>
+      <p className="mb-1 text-xs text-ink-3">{filtered.length} sinyal · auto-refresh</p>
+      <div className="divide-y divide-line">{filtered.map((s) => <SignalListItem key={s.signal_id} signal={s} now={now} onClick={() => onSelect(s)} />)}</div>
+      {!filtered.length && <StatePlaceholder icon={<TrafficCone size={32} />} title="Sinyal tidak ditemukan" text="Coba kata kunci atau filter lain." />}
     </div>
   );
 }
@@ -199,65 +267,148 @@ function AdminScreen({ signals, mock, setMock, onAdd, onEdit, onDelete }: {
   onEdit: (s: TrafficSignal) => void; onDelete: (s: TrafficSignal) => void;
 }) {
   return (
-    <div className="px-5 pb-24">
-      <section className="mobile-card mb-5 flex min-h-[72px] items-center gap-3 p-4"><CircleGauge className="text-cyan-500" /><div className="flex-1"><p className="text-sm font-semibold">Use mock data</p><p className="text-xs text-slate-500">5-signal Yogyakarta demo route</p></div><Toggle value={mock} onChange={setMock} label="Use mock data" /></section>
-      <div className="mb-3 flex items-center justify-between"><p className="text-xs font-semibold uppercase tracking-[.14em] text-slate-500">Signal registry</p><span className="text-xs text-slate-500">{signals.length} total</span></div>
-      <div className="space-y-3">
-        {signals.map((signal) => <div key={signal.signal_id} className="mobile-card flex min-h-[86px] items-center gap-3 p-4"><span className="h-3 w-3 rounded-full" style={{ background: phaseHex[signal.current_phase] }} /><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{signal.location}</p><p className="mt-1 font-mono text-[10px] text-slate-500">{signal.signal_id} · {signal.data_source}</p></div><button onClick={() => onEdit(signal)} className="touch grid w-12 place-items-center rounded-xl text-slate-500" aria-label="Edit"><Edit3 size={18} /></button><button onClick={() => onDelete(signal)} className="touch grid w-12 place-items-center rounded-xl text-red-500" aria-label="Delete"><Trash2 size={18} /></button></div>)}
+    <div className="pb-28">
+      <div className="mb-3 flex items-center gap-2 bg-yellow-container px-4 py-2 text-[11px] font-semibold text-yellow-on"><Lock size={14} /> OPERATOR MODE · perubahan langsung ke DynamoDB{mock ? " (nonaktif saat data demo)" : ""}</div>
+      {!mock && <OperatorKeyCard />}
+      <section className="mx-4 mb-4 flex min-h-16 items-center gap-4 rounded-2xl bg-surface px-4">
+        <Settings2 size={22} className="text-ink-2" />
+        <div className="flex-1"><p className="text-base">Pakai data demo</p><p className="text-xs text-ink-3">{API_BASE_URL ? "Matikan untuk memakai API AWS" : "VITE_API_BASE_URL belum diatur"}</p></div>
+        <Switch value={mock} onChange={setMock} label="Pakai data demo" />
+      </section>
+      <div className="mb-1 flex items-center justify-between px-4"><p className="label-caps">Registry sinyal</p><span className="text-xs text-ink-3">{signals.length} total</span></div>
+      <div className="divide-y divide-line">
+        {signals.map((s) => (
+          <div key={s.signal_id} className="flex items-center gap-3 py-2 pl-4 pr-1">
+            <TrafficLight phase={s.current_phase} size="s" />
+            <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{s.location}</p><div className="mt-1 flex items-center gap-2"><span className="font-mono text-[11px] text-ink-3">{s.signal_id}</span><SourceChip source={s.data_source} /></div></div>
+            <button onClick={() => onEdit(s)} className="icon-btn" aria-label={`Edit ${s.signal_id}`}><Pencil size={20} /></button>
+            <button onClick={() => onDelete(s)} className="icon-btn text-red" aria-label={`Hapus ${s.signal_id}`}><Trash2 size={20} /></button>
+          </div>
+        ))}
       </div>
-      {!signals.length && <Empty title="No signals registered yet" text="Add a signal to begin monitoring." />}
-      <button onClick={onAdd} className="fixed bottom-[92px] right-[max(20px,calc((100vw-390px)/2+20px))] z-30 flex h-14 items-center gap-2 rounded-full bg-cyan-400 px-5 font-semibold text-slate-950 shadow-xl shadow-cyan-500/20"><Plus size={22} /> Add signal</button>
+      {!signals.length && <StatePlaceholder icon={<TrafficCone size={32} />} title="Belum ada sinyal" text="Tambahkan sinyal untuk mulai memantau." />}
+      <button onClick={onAdd} className="fixed bottom-[96px] right-[max(16px,calc((100vw-430px)/2+16px))] z-30 flex h-14 items-center gap-3 rounded-2xl bg-accent px-5 font-semibold text-accent-on shadow-e3"><Plus size={22} /> Tambah sinyal</button>
     </div>
   );
 }
 
-function Sheet({ children, onClose, title }: { children: React.ReactNode; onClose: () => void; title: string }) {
-  return <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}><section className="max-h-[92vh] w-full max-w-[430px] overflow-y-auto rounded-t-[30px] bg-white p-5 shadow-2xl dark:bg-[#0d1929]"><div className="mx-auto mb-5 h-1.5 w-12 rounded-full bg-slate-300 dark:bg-slate-700" /><div className="mb-5 flex items-center justify-between"><h2 className="text-xl font-bold">{title}</h2><button onClick={onClose} className="touch grid w-12 place-items-center rounded-full bg-slate-100 dark:bg-slate-800"><X size={20} /></button></div>{children}</section></div>;
+function OperatorKeyCard() {
+  const [saved, setSaved] = useState(api.getOperatorKey());
+  const [draft, setDraft] = useState("");
+  return (
+    <section className="mx-4 mb-3 rounded-2xl bg-surface p-4">
+      <div className="flex items-center gap-3">
+        <KeyRound size={22} className={saved ? "text-green" : "text-yellow"} />
+        <div className="flex-1"><p className="text-base">Operator key</p><p className="text-xs text-ink-3">{saved ? "Tersimpan untuk sesi ini saja" : "Wajib untuk tambah / edit / hapus"}</p></div>
+        {saved && <button className="btn-text" onClick={() => { api.setOperatorKey(""); setSaved(""); }}>Keluar</button>}
+      </div>
+      {!saved && (
+        <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); api.setOperatorKey(draft.trim()); setSaved(draft.trim()); setDraft(""); }}>
+          <input className="field !h-12 flex-1 font-mono" type="password" autoComplete="off" placeholder="Tempel key dari deploy.sh" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Operator key" />
+          <button className="btn-primary" disabled={draft.trim().length < 16}>Simpan</button>
+        </form>
+      )}
+    </section>
+  );
 }
 
-function DetailSheet({ signal, signals, onClose }: { signal: TrafficSignal; signals: TrafficSignal[]; onClose: () => void }) {
-  return <Sheet onClose={onClose} title="Signal detail"><div className="mb-5 flex items-center gap-4"><TrafficLight active={signal.current_phase} /><div><p className="text-lg font-semibold">{signal.location}</p><p className="mt-1 font-mono text-xs text-cyan-600 dark:text-cyan-300">{signal.signal_id}</p></div></div><div className="mb-5 grid grid-cols-2 gap-3"><div className="info-box"><span>Phase</span><PhaseBadge phase={signal.current_phase} /></div><div className="info-box"><span>Traffic</span><CongestionPill level={signal.congestion_level} /></div><div className="info-box"><span>Coordinates</span><strong className="text-xs">{signal.latitude.toFixed(4)}, {signal.longitude.toFixed(4)}</strong></div><div className="info-box"><span>Source</span><strong className="text-xs">{signal.data_source}</strong></div></div>{signal.detour && <div className="mb-5 rounded-2xl bg-amber-500/10 p-4"><p className="mb-1 text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">Available detour</p><p className="text-sm">{signal.detour.label}</p></div>}<button onClick={() => openMaps([signal, ...signals.filter((s) => s.signal_id !== signal.signal_id).slice(-1)])} className="primary-action"><ExternalLink size={18} /> Open in Google Maps</button></Sheet>;
+function DetailSheet({ signal, signals, now, onClose }: { signal: TrafficSignal; signals: TrafficSignal[]; now: number; onClose: () => void }) {
+  const left = secondsLeft(signal, now);
+  return (
+    <Sheet onClose={onClose}>
+      <div className="mb-4 flex items-start gap-2">
+        <div className="min-w-0 flex-1"><h2 className="text-2xl font-semibold">{signal.location}</h2><p className="text-xs text-ink-3">{signal.latitude.toFixed(4)}, {signal.longitude.toFixed(4)}</p></div>
+        <button onClick={onClose} className="icon-btn" aria-label="Tutup"><X size={22} /></button>
+      </div>
+      <div className="mb-5 flex items-center gap-5">
+        <TrafficLight phase={signal.current_phase} size="l" />
+        <Countdown size="l" phase={signal.current_phase} seconds={left} />
+        <div className="flex flex-col items-start gap-2"><PhaseChip phase={signal.current_phase} /><CongestionChip level={signal.congestion_level} /><ConfidenceMeter score={signal.confidence_score} /></div>
+      </div>
+      <div className="mb-4 divide-y divide-line rounded-2xl bg-surface-high">
+        {[["Sumber data", <SourceChip key="s" source={signal.data_source} />], ["Update terakhir", age(signal.updated_at, now)], ["ID sinyal", <span key="i" className="font-mono text-xs">{signal.signal_id}</span>]].map(([k, v]) => (
+          <div key={String(k)} className="flex min-h-12 items-center justify-between px-4 text-sm"><span className="text-ink-2">{k}</span><span>{v}</span></div>
+        ))}
+      </div>
+      {signal.detour && <div className="mb-4"><AlertBanner kind="info" title="Rute alternatif tersedia">{signal.detour.label}</AlertBanner></div>}
+      <button onClick={() => openMaps([signal, ...signals.filter((s) => s.signal_id !== signal.signal_id).slice(-1)])} className="btn-primary btn-lg w-full"><MapPin size={18} /> Rute ke sini (Google Maps)</button>
+    </Sheet>
+  );
 }
 
 function SignalForm({ editing, onClose, onSave }: { editing: TrafficSignal | null; onClose: () => void; onSave: (v: SignalInput) => Promise<void> }) {
   const [form, setForm] = useState<SignalInput>(editing ? { ...editing } : emptySignal);
   const [detour, setDetour] = useState(!!editing?.detour);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
   const set = <K extends keyof SignalInput>(key: K, value: SignalInput[K]) => setForm((old) => ({ ...old, [key]: value }));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const err: Record<string, string> = {};
-    if (!form.signal_id.trim()) err.signal_id = "ID is required";
-    if (!form.location.trim()) err.location = "Location is required";
-    if (form.latitude < -90 || form.latitude > 90) err.latitude = "Must be −90 to 90";
-    if (form.longitude < -180 || form.longitude > 180) err.longitude = "Must be −180 to 180";
-    if (form.remaining_seconds < 0) err.remaining_seconds = "Must be 0 or greater";
-    if (form.confidence_score < 0 || form.confidence_score > 1) err.confidence_score = "Must be 0 to 1";
-    if (detour && !form.detour?.label?.trim()) err.detour = "Detour label is required";
-    if (detour && form.detour && (form.detour.lat < -90 || form.detour.lat > 90 || form.detour.lng < -180 || form.detour.lng > 180)) err.detour = "Detour coordinates are out of range";
+    if (!form.signal_id.trim()) err.signal_id = "ID wajib diisi";
+    if (!form.location.trim()) err.location = "Lokasi wajib diisi";
+    if (form.latitude < -90 || form.latitude > 90) err.latitude = "Harus −90 sampai 90";
+    if (form.longitude < -180 || form.longitude > 180) err.longitude = "Harus −180 sampai 180";
+    if (form.remaining_seconds < 0) err.remaining_seconds = "Minimal 0";
+    if (form.confidence_score < 0 || form.confidence_score > 1) err.confidence_score = "Harus 0 sampai 1";
+    if (detour && !form.detour?.label?.trim()) err.detour = "Keterangan rute alternatif wajib diisi";
+    if (detour && form.detour && (form.detour.lat < -90 || form.detour.lat > 90 || form.detour.lng < -180 || form.detour.lng > 180)) err.detour = "Koordinat rute alternatif di luar jangkauan";
     setErrors(err);
-    if (!Object.keys(err).length) await onSave({ ...form, detour: detour ? form.detour ?? { label: "", lat: form.latitude, lng: form.longitude } : null });
+    if (Object.keys(err).length) return;
+    setSaving(true);
+    try { await onSave({ ...form, detour: detour ? form.detour ?? { label: "", lat: form.latitude, lng: form.longitude } : null }); }
+    finally { setSaving(false); }
   };
   const updateDetour = (key: "label" | "lat" | "lng", value: string | number) => set("detour", { label: form.detour?.label ?? "", lat: form.detour?.lat ?? form.latitude, lng: form.detour?.lng ?? form.longitude, [key]: value });
-  return <Sheet onClose={onClose} title={editing ? "Edit signal" : "Add signal"}><form onSubmit={submit} className="space-y-4"><Field label="Signal ID" error={errors.signal_id}><input className="mobile-field font-mono" readOnly={!!editing} value={form.signal_id} onChange={(e) => set("signal_id", e.target.value.toUpperCase())} /></Field><Field label="Location" error={errors.location}><input className="mobile-field" value={form.location} onChange={(e) => set("location", e.target.value)} /></Field><div className="grid grid-cols-2 gap-3"><Field label="Latitude" error={errors.latitude}><input className="mobile-field" type="number" step=".0001" value={form.latitude} onChange={(e) => set("latitude", Number(e.target.value))} /></Field><Field label="Longitude" error={errors.longitude}><input className="mobile-field" type="number" step=".0001" value={form.longitude} onChange={(e) => set("longitude", Number(e.target.value))} /></Field></div><Segments label="Phase" values={PHASES} value={form.current_phase} onChange={(v) => set("current_phase", v)} /><Field label="Remaining seconds" error={errors.remaining_seconds}><input className="mobile-field" type="number" min="0" value={form.remaining_seconds} onChange={(e) => set("remaining_seconds", Number(e.target.value))} /></Field><Field label={`Confidence · ${form.confidence_score.toFixed(2)}`} error={errors.confidence_score}><input className="h-12 w-full accent-cyan-400" type="range" min="0" max="1" step=".01" value={form.confidence_score} onChange={(e) => set("confidence_score", Number(e.target.value))} /></Field><Segments label="Congestion" values={CONGESTION} value={form.congestion_level} onChange={(v) => set("congestion_level", v)} /><Field label="Data source"><select className="mobile-field" value={form.data_source} onChange={(e) => set("data_source", e.target.value as DataSource)}><option>SIMULATOR</option><option>MANUAL</option></select></Field><div className="mobile-card p-4"><div className="flex min-h-12 items-center"><div className="flex-1"><p className="text-sm font-semibold">Optional detour</p><p className="text-xs text-slate-500">Add a suggested side street</p></div><Toggle value={detour} onChange={() => setDetour(!detour)} label="Optional detour" /></div>{detour && <div className="mt-3 space-y-3"><input className="mobile-field" placeholder="Detour instruction" value={form.detour?.label ?? ""} onChange={(e) => updateDetour("label", e.target.value)} />{errors.detour && <p className="text-xs text-red-500">{errors.detour}</p>}<div className="grid grid-cols-2 gap-3"><input className="mobile-field" type="number" step=".0001" placeholder="Latitude" value={form.detour?.lat ?? form.latitude} onChange={(e) => updateDetour("lat", Number(e.target.value))} /><input className="mobile-field" type="number" step=".0001" placeholder="Longitude" value={form.detour?.lng ?? form.longitude} onChange={(e) => updateDetour("lng", Number(e.target.value))} /></div></div>}</div><button className="primary-action">{editing ? "Save changes" : "Add signal"}</button></form></Sheet>;
+  return (
+    <Sheet onClose={onClose} title={editing ? "Edit sinyal" : "Tambah sinyal"}>
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="ID sinyal" error={errors.signal_id} help={editing ? "ID tidak bisa diubah" : "Contoh: YK-TUGU-01"}><input className="field font-mono disabled:opacity-60" disabled={!!editing} value={form.signal_id} onChange={(e) => set("signal_id", e.target.value.toUpperCase())} /></Field>
+        <Field label="Nama simpang" error={errors.location}><input className="field" value={form.location} onChange={(e) => set("location", e.target.value)} /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Latitude" error={errors.latitude}><input className="field" type="number" step=".0001" value={form.latitude} onChange={(e) => set("latitude", Number(e.target.value))} /></Field>
+          <Field label="Longitude" error={errors.longitude}><input className="field" type="number" step=".0001" value={form.longitude} onChange={(e) => set("longitude", Number(e.target.value))} /></Field>
+        </div>
+        <Segments label="Fase sekarang" values={PHASES} value={form.current_phase} onChange={(v) => set("current_phase", v)} render={(v) => PHASE_LABEL[v]} />
+        <Field label="Sisa waktu fase (detik)" error={errors.remaining_seconds}><input className="field" type="number" min="0" value={form.remaining_seconds} onChange={(e) => set("remaining_seconds", Number(e.target.value))} /></Field>
+        <Field label={`Confidence · ${Math.round(form.confidence_score * 100)}%`} error={errors.confidence_score}><input className="h-12 w-full accent-[rgb(var(--accent))]" type="range" min="0" max="1" step=".01" value={form.confidence_score} onChange={(e) => set("confidence_score", Number(e.target.value))} /></Field>
+        <Segments label="Kepadatan" values={CONGESTION} value={form.congestion_level} onChange={(v) => set("congestion_level", v)} render={(v) => ({ FREE: "Lancar", MODERATE: "Padat", HEAVY: "Macet" })[v]} />
+        <Segments label="Sumber data" values={["MANUAL", "SIMULATOR"] as DataSource[]} value={form.data_source} onChange={(v) => set("data_source", v)} render={(v) => (v === "MANUAL" ? "Manual" : "Simulator")} />
+        <div className="rounded-2xl bg-surface-high p-4">
+          <div className="flex min-h-12 items-center gap-3"><div className="flex-1"><p className="text-sm font-semibold">Rute alternatif (opsional)</p><p className="text-xs text-ink-3">Disarankan saat MERAH + MACET</p></div><Switch value={detour} onChange={() => setDetour(!detour)} label="Rute alternatif" /></div>
+          {detour && <div className="mt-3 space-y-3">
+            <input className="field" placeholder="Contoh: Belok kiri lewat Jl. Pringgokusuman" value={form.detour?.label ?? ""} onChange={(e) => updateDetour("label", e.target.value)} />
+            {errors.detour && <p className="text-xs text-red">{errors.detour}</p>}
+            <div className="grid grid-cols-2 gap-3"><input className="field" type="number" step=".0001" aria-label="Latitude rute alternatif" value={form.detour?.lat ?? form.latitude} onChange={(e) => updateDetour("lat", Number(e.target.value))} /><input className="field" type="number" step=".0001" aria-label="Longitude rute alternatif" value={form.detour?.lng ?? form.longitude} onChange={(e) => updateDetour("lng", Number(e.target.value))} /></div>
+          </div>}
+        </div>
+        <div className="flex gap-2"><button type="button" onClick={onClose} className="btn-outlined btn-lg flex-1">Batal</button><button disabled={saving} className="btn-primary btn-lg flex-1">{saving ? "Menyimpan…" : editing ? "Simpan" : "Tambah"}</button></div>
+      </form>
+    </Sheet>
+  );
 }
 
-function Field({ label, error, children }: { label: string; error?: string; children: React.ReactNode }) {
-  return <label className="block"><span className="mb-1.5 block text-xs font-semibold text-slate-500">{label}</span>{children}{error && <span className="mt-1 block text-xs text-red-500">{error}</span>}</label>;
+function Field({ label, error, help, children }: { label: string; error?: string; help?: string; children: React.ReactNode }) {
+  return <label className="block"><span className={`mb-1.5 block text-xs font-semibold ${error ? "text-red" : "text-ink-2"}`}>{label}</span>{children}{(error || help) && <span className={`mt-1 block text-xs ${error ? "text-red" : "text-ink-3"}`}>{error ?? help}</span>}</label>;
 }
 
-function Segments<T extends string>({ label, values, value, onChange }: { label: string; values: readonly T[]; value: T; onChange: (v: T) => void }) {
-  return <fieldset><legend className="mb-1.5 text-xs font-semibold text-slate-500">{label}</legend><div className="grid grid-cols-3 gap-2">{values.map((v) => <button key={v} type="button" onClick={() => onChange(v)} className={`min-h-12 rounded-xl border px-2 text-xs font-bold ${value === v ? "border-cyan-400 bg-cyan-400/10 text-cyan-600 dark:text-cyan-300" : "bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900"}`}>{v}</button>)}</div></fieldset>;
+function Segments<T extends string>({ label, values, value, onChange, render }: { label: string; values: readonly T[]; value: T; onChange: (v: T) => void; render: (v: T) => string }) {
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-xs font-semibold text-ink-2">{label}</legend>
+      <div className="flex overflow-hidden rounded-full border border-line-strong">
+        {values.map((v) => <button key={v} type="button" onClick={() => onChange(v)} aria-pressed={value === v} className={`min-h-11 flex-1 border-l border-line-strong px-2 text-sm font-semibold first:border-l-0 ${value === v ? "bg-accent-container text-accent-on-container" : "text-ink-2"}`}>{render(v)}</button>)}
+      </div>
+    </fieldset>
+  );
 }
 
-function Empty({ title, text }: { title: string; text: string }) {
-  return <div className="py-14 text-center"><span className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-slate-200 text-slate-500 dark:bg-slate-800"><Map size={24} /></span><p className="font-semibold">{title}</p><p className="mx-auto mt-1 max-w-[250px] text-sm text-slate-500">{text}</p></div>;
-}
-
+/* --------------------------------------------------------------- app */
 function App() {
   const [tab, setTab] = useState<Tab>("trip");
   const [signals, setSignals] = useState<TrafficSignal[]>([]);
-  const [mock, setMock] = useState(true);
+  // Use the live API whenever it is configured; demo data is the fallback.
+  const [mock, setMock] = useState(!API_BASE_URL);
   const [dark, setDark] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -266,18 +417,19 @@ function App() {
   const [editing, setEditing] = useState<TrafficSignal | "new" | null>(null);
   const [deleting, setDeleting] = useState<TrafficSignal | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const toast = (kind: Toast["kind"], text: string) => { const id = Date.now(); setToasts((v) => [...v, { id, kind, text }]); window.setTimeout(() => setToasts((v) => v.filter((t) => t.id !== id)), 3000); };
+  const toast = (kind: Toast["kind"], text: string) => { const id = Date.now(); setToasts((v) => [...v, { id, kind, text }]); window.setTimeout(() => setToasts((v) => v.filter((t) => t.id !== id)), 3500); };
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
-    setError("");
+    if (!silent) setError("");
     try {
-      if (mock) { await new Promise((r) => setTimeout(r, 500)); setSignals(MOCK_SIGNALS); }
+      if (mock) { await new Promise((r) => setTimeout(r, 400)); setSignals(MOCK_SIGNALS); }
       else setSignals(await api.listSignals());
-    } catch (e) { setError(e instanceof Error ? e.message : "Unable to connect"); }
+      setError("");
+    } catch (e) { setError(e instanceof Error ? e.message : "Tidak bisa terhubung"); }
     finally { if (!silent) setLoading(false); }
   }, [mock]);
   useEffect(() => { void load(); }, [load]);
-  // API mode: refresh every 15 s in the background (simulator updates arrive on phase changes).
+  // API mode: refresh every 15 s in the background (the simulator writes on every phase change).
   useEffect(() => {
     if (mock) return;
     const timer = window.setInterval(() => { void load(true); }, 15000);
@@ -285,46 +437,77 @@ function App() {
   }, [mock, load]);
   useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
-  const title = { trip: "Plan your trip", drive: "Drive", signals: "Traffic signals", admin: "Admin" }[tab];
+  // When a phase runs out, fetch right away instead of showing "0" until the next 15 s poll.
+  const lastFetch = useRef(0);
+  useEffect(() => {
+    if (mock || loading || !signals.some((s) => secondsLeft(s, now) === 0)) return;
+    if (now - lastFetch.current < 3000) return;
+    lastFetch.current = now;
+    void load(true);
+  }, [now, mock, loading, signals, load]);
+  const route = useMemo(() => [...signals].sort(byRoute), [signals]);
+  const title = { trip: "Rencanakan rute", drive: "Drive", signals: "Sinyal", admin: "Operator" }[tab];
   const save = async (body: SignalInput) => {
     try {
       if (editing && editing !== "new") {
         const updated = mock ? { ...body, updated_at: new Date().toISOString() } : await api.updateSignal(editing.signal_id, body);
-        setSignals((v) => v.map((s) => s.signal_id === updated.signal_id ? updated : s)); toast("ok", "Signal updated");
+        setSignals((v) => v.map((s) => s.signal_id === updated.signal_id ? updated : s)); toast("ok", "Sinyal diperbarui");
       } else {
         const created = mock ? { ...body, updated_at: new Date().toISOString() } : await api.createSignal(body);
-        setSignals((v) => [...v, created]); toast("ok", "Signal added");
+        setSignals((v) => [...v, created]); toast("ok", "Sinyal ditambahkan");
       }
       setEditing(null);
-    } catch (e) { toast("error", e instanceof Error ? e.message : "Could not save signal"); }
+    } catch (e) { toast("error", e instanceof Error ? e.message : "Gagal menyimpan sinyal"); }
   };
   const remove = async () => {
     if (!deleting) return;
-    try { if (!mock) await api.deleteSignal(deleting.signal_id); setSignals((v) => v.filter((s) => s.signal_id !== deleting.signal_id)); setDeleting(null); toast("ok", "Signal deleted"); }
-    catch (e) { toast("error", e instanceof Error ? e.message : "Could not delete signal"); }
+    try { if (!mock) await api.deleteSignal(deleting.signal_id); setSignals((v) => v.filter((s) => s.signal_id !== deleting.signal_id)); setDeleting(null); toast("ok", "Sinyal dihapus"); }
+    catch (e) { toast("error", e instanceof Error ? e.message : "Gagal menghapus sinyal"); }
   };
   const nav = [
-    { id: "trip" as const, label: "Trip", icon: Route }, { id: "drive" as const, label: "Drive", icon: Navigation },
-    { id: "signals" as const, label: "Signals", icon: Signal }, { id: "admin" as const, label: "Admin", icon: Settings2 },
+    { id: "trip" as const, label: "Rute", icon: Route }, { id: "drive" as const, label: "Drive", icon: Navigation },
+    { id: "signals" as const, label: "Sinyal", icon: TrafficCone }, { id: "admin" as const, label: "Operator", icon: Settings2 },
   ];
   return (
-    <div className="min-h-screen bg-slate-200 dark:bg-[#030812]">
-      <div className="relative mx-auto min-h-screen w-full max-w-[430px] overflow-x-hidden bg-slate-50 pb-[calc(82px+env(safe-area-inset-bottom))] shadow-2xl dark:bg-[#07111f]">
-        <Header title={title} dark={dark} setDark={() => setDark(!dark)} />
-        {loading ? <div className="space-y-4 px-5">{[1,2,3].map((i) => <div key={i} className="h-32 animate-pulse rounded-3xl bg-slate-200 dark:bg-slate-800" />)}</div> : error ? <div className="px-5"><Empty title="You're offline" text={error} /><button onClick={() => void load()} className="primary-action"><RefreshCw size={18} /> Retry</button></div> : <>
-          {tab === "trip" && <TripScreen signals={signals} now={now} onDrive={() => setTab("drive")} />}
-          {tab === "drive" && <DriveScreen signals={signals} now={now} />}
-          {tab === "signals" && <SignalsScreen signals={signals} now={now} onSelect={setDetail} />}
-          {tab === "admin" && <AdminScreen signals={signals} mock={mock} setMock={() => setMock(!mock)} onAdd={() => setEditing("new")} onEdit={setEditing} onDelete={setDeleting} />}
+    <div className="min-h-screen">
+      <div className="relative mx-auto min-h-screen w-full max-w-[430px] overflow-x-hidden bg-canvas pb-[calc(88px+env(safe-area-inset-bottom))] text-ink shadow-2xl">
+        <Header title={title} dark={dark} setDark={() => setDark(!dark)} mock={mock} />
+        {loading ? (
+          <div className="space-y-3 px-4">{[1, 2, 3, 4].map((i) => <div key={i} className="flex items-center gap-3 py-3"><div className="h-12 w-5 animate-pulse rounded-lg bg-surface-high" /><div className="flex-1 space-y-2"><div className="h-3 w-40 animate-pulse rounded bg-surface-high" /><div className="h-3 w-28 animate-pulse rounded bg-surface-high" /></div><div className="h-7 w-10 animate-pulse rounded bg-surface-high" /></div>)}</div>
+        ) : error && !signals.length ? (
+          <StatePlaceholder icon={<WifiOff size={32} />} tone="yellow" title="Tidak bisa terhubung" text={error}
+            action={<div className="flex flex-col gap-2"><button onClick={() => void load()} className="btn-tonal"><RefreshCw size={18} /> Coba lagi</button>{!mock && <button onClick={() => setMock(true)} className="btn-text">Pakai data demo</button>}</div>} />
+        ) : <>
+          {error && <div className="mx-4 mb-3"><AlertBanner kind="warning" title="Koneksi terputus">Menampilkan data terakhir. Countdown mungkin tidak akurat. ({error})</AlertBanner></div>}
+          {tab === "trip" && <TripScreen signals={route} now={now} onDrive={() => setTab("drive")} />}
+          {tab === "drive" && <DriveScreen signals={route} now={now} mock={mock} />}
+          {tab === "signals" && <SignalsScreen signals={route} now={now} onSelect={setDetail} />}
+          {tab === "admin" && <AdminScreen signals={route} mock={mock} setMock={() => setMock(!mock)} onAdd={() => setEditing("new")} onEdit={setEditing} onDelete={setDeleting} />}
         </>}
-        <nav className="fixed bottom-0 z-40 flex h-[calc(72px+env(safe-area-inset-bottom))] w-full max-w-[430px] items-start justify-around border-t bg-white/95 px-2 pt-2 backdrop-blur-xl dark:border-slate-800 dark:bg-[#0a1523]/95">
-          {nav.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} className={`flex min-h-[58px] min-w-[70px] flex-col items-center justify-center gap-1 rounded-2xl text-[10px] font-semibold transition ${tab === id ? "bg-cyan-400/10 text-cyan-600 dark:text-cyan-300" : "text-slate-500"}`}><Icon size={21} strokeWidth={tab === id ? 2.5 : 2} />{label}</button>)}
+        <nav className="fixed bottom-0 z-40 flex w-full max-w-[430px] justify-between bg-surface px-1 pb-[max(16px,env(safe-area-inset-bottom))] pt-3">
+          {nav.map(({ id, label, icon: Icon }) => (
+            <button key={id} onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined} className="flex flex-1 flex-col items-center gap-1">
+              <span className={`grid h-8 w-16 place-items-center rounded-full transition ${tab === id ? "bg-accent-container text-accent" : "text-ink-2"}`}><Icon size={22} /></span>
+              <span className={`text-xs font-medium ${tab === id ? "text-ink" : "text-ink-2"}`}>{label}</span>
+            </button>
+          ))}
         </nav>
       </div>
-      {detail && <DetailSheet signal={detail} signals={signals} onClose={() => setDetail(null)} />}
+      {detail && <DetailSheet signal={signals.find((s) => s.signal_id === detail.signal_id) ?? detail} signals={route} now={now} onClose={() => setDetail(null)} />}
       {editing && <SignalForm editing={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSave={save} />}
-      {deleting && <Sheet onClose={() => setDeleting(null)} title="Delete signal?"><div className="mb-5 rounded-2xl bg-red-500/10 p-4 text-sm">Remove <strong className="font-mono">{deleting.signal_id}</strong>? This cannot be undone.</div><button onClick={() => void remove()} className="primary-action !bg-red-500 !text-white"><Trash2 size={18} /> Delete signal</button><button onClick={() => setDeleting(null)} className="secondary-action mt-3">Cancel</button></Sheet>}
-      <div className="fixed right-5 top-5 z-[70] space-y-2">{toasts.map((t) => <div key={t.id} className={`flex max-w-[340px] items-center gap-2 rounded-2xl p-4 text-sm font-semibold text-white shadow-xl ${t.kind === "ok" ? "bg-emerald-600" : "bg-red-600"}`}>{t.kind === "ok" ? <Check size={18} /> : <AlertTriangle size={18} />}{t.text}</div>)}</div>
+      {deleting && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-scrim/70 px-6" onMouseDown={(e) => e.target === e.currentTarget && setDeleting(null)}>
+          <section role="alertdialog" aria-modal="true" aria-labelledby="del-title" className="w-full max-w-[312px] space-y-4 rounded-[28px] bg-surface-highest p-6">
+            <Trash2 size={24} className="text-red" />
+            <h2 id="del-title" className="text-2xl font-semibold">Hapus sinyal ini?</h2>
+            <p className="text-sm text-ink-2">“{deleting.location}” (<span className="font-mono">{deleting.signal_id}</span>) akan dihapus{mock ? " dari data demo" : " dari DynamoDB"}. Tindakan ini tidak bisa dibatalkan.</p>
+            <div className="flex justify-end gap-2"><button onClick={() => setDeleting(null)} className="btn-text">Batal</button><button onClick={() => void remove()} className="btn-danger">Hapus</button></div>
+          </section>
+        </div>
+      )}
+      <div className="fixed bottom-[104px] left-1/2 z-[70] w-[min(400px,calc(100vw-32px))] -translate-x-1/2 space-y-2">
+        {toasts.map((t) => <div key={t.id} role="status" className={`flex min-h-12 items-center gap-3 rounded-lg px-4 py-3 text-sm shadow-e3 ${t.kind === "ok" ? "bg-inverse text-ink-inverse" : "bg-red text-ink-inverse"}`}>{t.kind === "error" && <AlertTriangle size={18} />}{t.text}</div>)}
+      </div>
     </div>
   );
 }

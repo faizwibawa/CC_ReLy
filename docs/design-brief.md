@@ -1,7 +1,7 @@
 # ReLy — Design Brief (Week 12: Design & AWS Setup)
 
 **Student:** Faiz Gymnastiar Wibawa · **Course:** AWS Cloud Computing (Individual Project) ·
-**Track:** C — Serverless · **Repository:** `faizwibawa/CC_RelyXAWS`
+**Track:** C — Serverless · **Repository:** `faizwibawa/CC_ReLy`
 
 ## 1. Use case
 **ReLy (Real-Time Traffic Signal Insight)** is a driving companion used alongside Google

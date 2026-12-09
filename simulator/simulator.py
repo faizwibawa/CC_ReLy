@@ -56,15 +56,17 @@ class ApiError(Exception):
 
 
 class Api:
-    def __init__(self, base_url, timeout=10):
+    def __init__(self, base_url, timeout=10, operator_key=""):
         self.base = base_url.rstrip("/")
         self.timeout = timeout
+        self.operator_key = operator_key
 
     def call(self, method, path, body=None):
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(
             self.base + path, data=data, method=method,
-            headers={"Content-Type": "application/json", "User-Agent": "ReLy-Simulator/1.0"},
+            headers={"Content-Type": "application/json", "User-Agent": "ReLy-Simulator/1.0",
+                     **({"x-operator-key": self.operator_key} if self.operator_key else {})},
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as res:
@@ -198,7 +200,7 @@ def main():
         seed = json.load(fh)
 
     rng = random.Random(args.random_seed)
-    api = Api(args.api_url)
+    api = Api(args.api_url, operator_key=os.environ.get("RELY_OPERATOR_KEY", ""))
     sims = [SimSignal(spec, rng) for spec in seed["signals"]]
 
     log(f"ReLy simulator starting with {len(sims)} SIMULATED signals")

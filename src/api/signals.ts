@@ -5,6 +5,16 @@ interface ApiErrorBody {
   error?: { code?: string; message?: string; details?: unknown };
 }
 
+// Operator key for write routes. Typed in by the operator at runtime and kept only in this
+// browser tab's sessionStorage, so it is never built into the public JavaScript bundle.
+const KEY_STORAGE = "rely.operatorKey";
+export function getOperatorKey() {
+  try { return sessionStorage.getItem(KEY_STORAGE) ?? ""; } catch { return ""; }
+}
+export function setOperatorKey(key: string) {
+  try { if (key) sessionStorage.setItem(KEY_STORAGE, key); else sessionStorage.removeItem(KEY_STORAGE); } catch { /* ignore */ }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!API_BASE_URL) {
     throw new Error("VITE_API_BASE_URL is not configured");
@@ -14,6 +24,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...(init?.method && init.method !== "GET" && getOperatorKey() ? { "x-operator-key": getOperatorKey() } : {}),
       ...init?.headers,
     },
   });
@@ -21,6 +32,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     // The ReLy API returns { error: { code, message, details } } — surface it to the user.
     let message = `API request failed (${response.status})`;
+    if (response.status === 401) {
+      throw new Error("Operator key salah atau belum diisi (401). Isi di tab Operator.");
+    }
     try {
       const body = (await response.json()) as ApiErrorBody;
       if (body.error?.message) {

@@ -15,6 +15,11 @@ STACK="${RELY_STACK:-rely-stack}"
 ALLOWED_ORIGIN="${RELY_ALLOWED_ORIGIN:-*}"
 export AWS_DEFAULT_REGION="$REGION"
 
+# Operator key for write routes. Pass your own (RELY_OPERATOR_KEY=...) or one is generated.
+# It is printed once at the end; keep it in your gitignored .env, never in the repo.
+OPERATOR_KEY="${RELY_OPERATOR_KEY:-$(openssl rand -hex 24)}"
+if [ ${#OPERATOR_KEY} -lt 16 ]; then echo "RELY_OPERATOR_KEY must be at least 16 characters"; exit 1; fi
+
 cd "$(dirname "$0")/.."
 
 echo "==> Identity"
@@ -51,7 +56,8 @@ aws cloudformation deploy \
       LabRoleArn="$LAB_ROLE_ARN" \
       CodeBucket="$BUCKET" \
       CodeKey="$KEY" \
-      AllowedOrigin="$ALLOWED_ORIGIN"
+      AllowedOrigin="$ALLOWED_ORIGIN" \
+      OperatorKey="$OPERATOR_KEY"
 
 API_URL=$(aws cloudformation describe-stacks --stack-name "$STACK" \
   --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
@@ -64,7 +70,9 @@ cat <<EOF
 
 ReLy backend deployed.
   RELY_API_URL=$API_URL
+  RELY_OPERATOR_KEY=$OPERATOR_KEY
 
-Put that line in your local .env (gitignored). Do NOT commit it.
+Put both lines in your local .env (gitignored). Do NOT commit them.
+Re-deploying without RELY_OPERATOR_KEY set generates a NEW key.
 Next: python backend/tests/api_smoke_test.py   (uses RELY_API_URL)
 EOF

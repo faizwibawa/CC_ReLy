@@ -10,10 +10,15 @@ routes of the ReLy REST API:
     PUT    /signals/{signal_id}   update a traffic signal (partial update allowed)
     DELETE /signals/{signal_id}   delete a traffic signal
 
+Write routes (POST / PUT / DELETE) require the header `x-operator-key` to match the
+OPERATOR_KEY environment variable (set from a NoEcho CloudFormation parameter). Reads
+stay public. If OPERATOR_KEY is empty (local development), writes are allowed.
+
 Remaining time is stored as an absolute timestamp (`phase_ends_at`) and converted to
 `remaining_seconds` on every read, so the value never goes stale between updates.
 """
 import base64
+import hmac
 import json
 import math
 import os
@@ -168,11 +173,27 @@ def delete_signal(_event, signal_id):
     return response(200, {"deleted": signal_id})
 
 
+WRITE_METHODS = {"POST", "PUT", "DELETE"}
+
+
+def is_authorized(event):
+    """Constant-time check of the x-operator-key header against OPERATOR_KEY."""
+    expected = os.environ.get("OPERATOR_KEY", "")
+    if not expected:
+        return True
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    supplied = headers.get("x-operator-key", "")
+    return hmac.compare_digest(supplied.encode(), expected.encode())
+
+
 def route(event):
     http = event.get("requestContext", {}).get("http", {})
     method = http.get("method", "GET").upper()
     path = (event.get("rawPath") or http.get("path") or "/").rstrip("/") or "/"
     parts = [unquote(p) for p in path.strip("/").split("/") if p]
+
+    if method in WRITE_METHODS and parts[:1] == ["signals"] and not is_authorized(event):
+        return error(401, "UNAUTHORIZED", "missing or invalid x-operator-key header")
 
     if parts == []:
         if method == "GET":

@@ -27,9 +27,10 @@ VALID = {
 }
 
 
-def event(method, path, body=None, query=None):
+def event(method, path, body=None, query=None, headers=None):
     return {
         "rawPath": path,
+        "headers": headers or {},
         "requestContext": {"http": {"method": method, "path": path}},
         "body": None if body is None else json.dumps(body),
         "queryStringParameters": query,
@@ -165,6 +166,39 @@ class HandlerTests(unittest.TestCase):
         _, body = call("GET", "/signals/YK-TEST-01")
         self.assertEqual(body["remaining_seconds"], 0)
 
+
+
+class OperatorKeyTests(unittest.TestCase):
+    KEY = "test-operator-key-1234"
+
+    def setUp(self):
+        handler.set_repo(InMemorySignalRepository())
+        os.environ["OPERATOR_KEY"] = self.KEY
+
+    def tearDown(self):
+        os.environ.pop("OPERATOR_KEY", None)
+
+    def send(self, method, path, body=None, headers=None):
+        return handler.lambda_handler(event(method, path, body, headers=headers), None)["statusCode"]
+
+    def test_write_without_key_is_401(self):
+        self.assertEqual(self.send("POST", "/signals", VALID), 401)
+
+    def test_write_with_wrong_key_is_401(self):
+        self.assertEqual(self.send("POST", "/signals", VALID, {"x-operator-key": "wrong"}), 401)
+
+    def test_write_with_key_succeeds(self):
+        ok = {"x-operator-key": self.KEY}
+        self.assertEqual(self.send("POST", "/signals", VALID, ok), 201)
+        self.assertEqual(self.send("PUT", "/signals/YK-TEST-01", {"current_phase": "GREEN"}, ok), 200)
+        self.assertEqual(self.send("DELETE", "/signals/YK-TEST-01", headers=ok), 200)
+
+    def test_header_name_is_case_insensitive(self):
+        self.assertEqual(self.send("POST", "/signals", VALID, {"X-Operator-Key": self.KEY}), 201)
+
+    def test_reads_stay_public(self):
+        self.assertEqual(self.send("GET", "/signals"), 200)
+        self.assertEqual(self.send("GET", "/"), 200)
 
 if __name__ == "__main__":
     unittest.main()

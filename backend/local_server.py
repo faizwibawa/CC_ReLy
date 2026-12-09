@@ -26,7 +26,7 @@ class Proxy(BaseHTTPRequestHandler):
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE")
-        self.send_header("Access-Control-Allow-Headers", "content-type")
+        self.send_header("Access-Control-Allow-Headers", "content-type, x-operator-key")
 
     def do_OPTIONS(self):  # CORS preflight (AWS Function URLs handle this automatically)
         self.send_response(204)
@@ -39,6 +39,7 @@ class Proxy(BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode() if length else None
         event = {
             "rawPath": url.path,
+            "headers": {k.lower(): v for k, v in self.headers.items()},
             "queryStringParameters": dict(parse_qsl(url.query)) or None,
             "requestContext": {"http": {"method": self.command, "path": url.path}},
             "body": body,

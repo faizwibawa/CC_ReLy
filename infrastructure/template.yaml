@@ -16,6 +16,13 @@ Parameters:
   TableName:
     Type: String
     Default: ReLy-TrafficSignals
+  OperatorKey:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: >-
+      Shared secret required in the x-operator-key header for POST/PUT/DELETE.
+      Supplied by deploy.sh from RELY_OPERATOR_KEY; never stored in the repository.
   AllowedOrigin:
     Type: String
     Default: '*'
@@ -64,6 +71,7 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref SignalsTable
+          OPERATOR_KEY: !Ref OperatorKey
       Tags:
         - Key: project
           Value: ReLy
@@ -84,6 +92,7 @@ Resources:
           - DELETE
         AllowHeaders:
           - content-type
+          - x-operator-key
         MaxAge: 300
 
   # Public Function URLs need both permissions below.

@@ -26,9 +26,6 @@ individu · **Track:** C — Serverless
 
 ![Arsitektur ReLy](docs/architecture-diagram.png)
 
-Sumber diagram: [`docs/architecture-diagram-id.drawio`](docs/architecture-diagram-id.drawio)
-(dapat dibuka di app.diagrams.net).
-
 Cara kerjanya secara singkat:
 
 1. Tiga klien memanggil satu alamat HTTPS publik, yaitu **Lambda Function URL**.

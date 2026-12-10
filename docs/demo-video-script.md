@@ -32,7 +32,7 @@ both without switching.
 
 ## 2 · 0:30–1:30 — Architecture
 
-**Screen:** `docs/architecture-diagramv2.png` full screen. Point at each part as it is named
+**Screen:** `docs/architecture-diagram.png` full screen. Point at each part as it is named
 (cursor or zoom).
 
 **Narasi:**

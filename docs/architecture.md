@@ -1,13 +1,10 @@
 # ReLy — Architecture (Track C · Serverless, as built)
 
-![ReLy architecture](architecture-diagramv2.png)
+![ReLy architecture](architecture-diagram.png)
 
-*All traffic data is simulated. The earlier Week 12 draft is kept as
-[`architecture-diagram.svg`](architecture-diagram.svg) / `.png`.*
-
-Since the diagram was drawn, the "Admin screen" became the app's **Operator tab** and write
-routes require an **`x-operator-key`** header (§3). Everything else in the diagram is as
-deployed.
+*All traffic data is simulated. Diagram source:
+[`architecture-diagram-id.drawio`](architecture-diagram-id.drawio). The earlier version is
+kept as [`architecture-diagramv2.png`](architecture-diagramv2.png).*
 
 ## 1. Components
 
